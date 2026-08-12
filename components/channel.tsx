@@ -7,6 +7,7 @@ import {
   SpeakerSimpleSlash,
   SkipBack,
   SkipForward,
+  ListBullets,
   Play,
   Pause,
   ArrowUpRight,
@@ -21,9 +22,10 @@ import { Nostalgia } from "@/components/nostalgia";
 import { SpinningFavicon } from "@/components/spinning-favicon";
 import { usePresence } from "@/lib/use-presence";
 import { SITE } from "@/lib/site";
-import type { Phase } from "@/lib/daylight";
+import { phaseAt, type Phase } from "@/lib/daylight";
 import { formatClock, itemAt, type Track } from "@/lib/schedule";
 import { useShuffledOrder } from "@/lib/shuffle";
+import { useSoundPreference, setSoundPreference } from "@/lib/sound-preference";
 
 /** maxres is required at ingest time, so it exists; hq is belt and braces. */
 const still = (track: Track) => `https://i.ytimg.com/vi/${track.id}/maxresdefault.jpg`;
@@ -41,14 +43,39 @@ export function Channel({ serverNow, initialPhase }: { serverNow: number; initia
   // server's instant. The viewer's own clock takes over on the first tick.
   const [now, setNow] = useState(serverNow);
   const [position, setPosition] = useState<Position>({ slot: 0, startedAtMs: serverNow });
-  const [muted, setMuted] = useState(false);
-  // Holds the offset the song was frozen at; null means running.
-  const [pausedAt, setPausedAt] = useState<number | null>(null);
+  const soundPreference = useSoundPreference();
+  /* null means "follow what this browser asked for last time". */
+  const [mutedOverride, setMutedOverride] = useState<boolean | null>(null);
+  const muted = mutedOverride ?? soundPreference === "off";
+
+  /*
+   * Holds the offset the song is frozen at; null means running. It starts at 0,
+   * so the page arrives paused at the top of the first song. Nothing plays
+   * until the listener presses play, which makes every start a real user
+   * gesture and takes the browser's autoplay policy out of the equation.
+   */
+  const [pausedAt, setPausedAt] = useState<number | null>(0);
+  /** False until the listener has started playback at least once. */
+  const [everPlayed, setEverPlayed] = useState(false);
   const [breaks, setBreaks] = useState(false);
   const [unlocked, setUnlocked] = useState(false);
   const [audible, setAudible] = useState(false);
   const [failed, setFailed] = useState(false);
   const [overridePhase, setOverridePhase] = useState<Phase | null>(null);
+  /*
+   * The page is cached, so `initialPhase` is whatever the hour was when the
+   * HTML was generated and can be stale by an hour or more. This follows the
+   * real clock, and both the room and the chips read it, so they cannot
+   * disagree about what time of day it is.
+   */
+  const [livePhase, setLivePhase] = useState<Phase>(initialPhase);
+
+  useEffect(() => {
+    const tick = () => setLivePhase(phaseAt());
+    tick();
+    const timer = window.setInterval(tick, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const presence = usePresence();
 
   useEffect(() => {
@@ -71,6 +98,21 @@ export function Channel({ serverNow, initialPhase }: { serverNow: number; initia
     return { slot: current, offset: Math.max(0, elapsed) };
   }, [position, now, order, pausedAt, breaks]);
 
+  // What is coming, so the listener can see ahead and jump.
+  const queue = useMemo(
+    () =>
+      Array.from({ length: 12 }, (_, i) => {
+        const at = slot + 1 + i;
+        return { slot: at, ...itemAt(at, order, breaks) };
+      }),
+    [slot, order, breaks],
+  );
+
+  const jumpTo = useCallback((target: number) => {
+    setPausedAt(null);
+    setPosition({ slot: target, startedAtMs: Date.now() });
+  }, []);
+
   const current = itemAt(slot, order, breaks);
   const track = current.track;
   const nextTrack = itemAt(slot + 1, order, breaks).track;
@@ -84,7 +126,8 @@ export function Channel({ serverNow, initialPhase }: { serverNow: number; initia
     if (unlocked) return;
     const unmute = () => {
       setUnlocked(true);
-      setMuted(false);
+      // Someone who muted the page last visit stays muted.
+      if (soundPreference !== "off") setMutedOverride(false);
     };
     const options = { once: true, passive: true } as const;
     window.addEventListener("pointerdown", unmute, options);
@@ -97,10 +140,11 @@ export function Channel({ serverNow, initialPhase }: { serverNow: number; initia
       window.removeEventListener("touchstart", unmute);
       window.removeEventListener("wheel", unmute);
     };
-  }, [unlocked]);
+  }, [unlocked, soundPreference]);
 
   const togglePause = useCallback(() => {
     setUnlocked(true);
+    setEverPlayed(true);
     setPausedAt((frozen) => {
       if (frozen === null) return offset;
       // Resume where it stopped by back-dating the start of the song.
@@ -126,13 +170,13 @@ export function Channel({ serverNow, initialPhase }: { serverNow: number; initia
         event.preventDefault();
         togglePause();
       }
-      if (event.key.toLowerCase() === "m") setMuted((m) => !m);
+      if (event.key.toLowerCase() === "m") setMutedOverride(!muted);
       if (event.key === "ArrowRight") step(1);
       if (event.key === "ArrowLeft") step(-1);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [step, togglePause]);
+  }, [step, togglePause, muted]);
 
   return (
     <>
@@ -142,7 +186,7 @@ export function Channel({ serverNow, initialPhase }: { serverNow: number; initia
         className="relative isolate h-[100dvh] overflow-hidden bg-stage font-sans"
         aria-label={`${SITE.name}, now playing ${track.title}`}
       >
-        <Scene initialPhase={initialPhase} activePhase={overridePhase ?? undefined}>
+        <Scene initialPhase={initialPhase} activePhase={overridePhase ?? livePhase}>
           <YoutubeAudio
             videoId={track.id}
             offset={offset}
@@ -154,7 +198,14 @@ export function Channel({ serverNow, initialPhase }: { serverNow: number; initia
               setAudible(true);
               setFailed(false);
             }}
-            onAutoplayBlocked={() => setMuted(true)}
+            onAutoplayBlocked={() => setMutedOverride(true)}
+            onEnded={() => {
+              // The upload's real length is the authority, not the duration we
+              // scraped. When the video actually finishes, move on: otherwise
+              // the lower third keeps naming a song whose audio already stopped.
+              setPausedAt(null);
+              setPosition({ slot: slot + 1, startedAtMs: Date.now() });
+            }}
             onError={() => setFailed(true)}
           />
         </Scene>
@@ -164,7 +215,7 @@ export function Channel({ serverNow, initialPhase }: { serverNow: number; initia
 
         <Chrome
           presence={presence}
-          currentPhase={overridePhase ?? initialPhase}
+          currentPhase={overridePhase ?? livePhase}
           onSelectPhase={(phase) => setOverridePhase(phase)}
         />
 
@@ -176,13 +227,22 @@ export function Channel({ serverNow, initialPhase }: { serverNow: number; initia
           muted={muted}
           paused={pausedAt !== null}
           isBreak={current.isBreak}
+          everPlayed={everPlayed}
+          queue={queue}
+          onJump={jumpTo}
           breaks={breaks}
           onToggleBreaks={() => setBreaks((b) => !b)}
           failed={failed}
           onTogglePause={togglePause}
           onPrev={() => step(-1)}
           onNext={() => step(1)}
-          onToggleSound={() => setMuted((m) => !m)}
+          onToggleSound={() => {
+            const next = !muted;
+            setMutedOverride(next);
+            // Only a deliberate press is remembered. Being refused autoplay is
+            // the browser's decision, not the listener's.
+            setSoundPreference(next ? "off" : "on");
+          }}
         />
       </section>
 
@@ -319,6 +379,9 @@ function Player({
   muted,
   paused,
   isBreak,
+  everPlayed,
+  queue,
+  onJump,
   breaks,
   onToggleBreaks,
   failed,
@@ -334,6 +397,9 @@ function Player({
   muted: boolean;
   paused: boolean;
   isBreak: boolean;
+  everPlayed: boolean;
+  queue: Array<{ slot: number; track: Track; isBreak: boolean }>;
+  onJump: (slot: number) => void;
   breaks: boolean;
   onToggleBreaks: () => void;
   failed: boolean;
@@ -342,8 +408,44 @@ function Player({
   onNext: () => void;
   onToggleSound: () => void;
 }) {
+  const [showQueue, setShowQueue] = useState(false);
+
   return (
-    <div className="absolute inset-x-0 bottom-0 z-20 flex justify-center px-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-8">
+    <div className="absolute inset-x-0 bottom-0 z-20 flex flex-col items-center px-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-8">
+      {showQueue && (
+        <div className="mb-2 w-full max-w-[440px] max-h-[46dvh] overflow-y-auto overscroll-contain rounded-[24px] border border-white/15 bg-black/65 p-1.5 shadow-[0_20px_60px_rgba(0,0,0,0.65)] backdrop-blur-2xl">
+          <p className="px-2.5 pb-1.5 pt-2 text-[10px] font-semibold uppercase tracking-[0.16em] text-white/45">
+            Up next
+          </p>
+          <ul>
+            {queue.map((item) => (
+              <li key={item.slot}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onJump(item.slot);
+                    setShowQueue(false);
+                  }}
+                  className="flex w-full items-baseline gap-2.5 rounded-[16px] px-2.5 py-2 text-left transition hover:bg-white/10 active:scale-[0.99]"
+                >
+                  <span className="w-9 shrink-0 font-mono text-[10px] tabular-nums text-white/35">
+                    {formatClock(item.track.seconds)}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[12.5px] text-white">
+                      {item.track.title}
+                    </span>
+                    <span className="block truncate text-[10.5px] text-white/50">
+                      {item.isBreak ? "Bade Chote · break" : item.track.artist}
+                    </span>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <div className="w-full max-w-[440px] rounded-[24px] border border-white/15 bg-black/50 p-3.5 shadow-[0_20px_60px_rgba(0,0,0,0.65)] backdrop-blur-2xl">
         <div className="flex items-center gap-3">
           <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-[12px] bg-black/60 shadow-inner">
@@ -373,7 +475,9 @@ function Player({
               type="button"
               onClick={onTogglePause}
               aria-label={paused ? "Play" : "Pause"}
-              className="flex h-9 w-9 items-center justify-center rounded-full bg-white text-black shadow-md transition hover:scale-105 active:scale-95"
+              className={`flex h-9 w-9 items-center justify-center rounded-full bg-white text-black shadow-md transition hover:scale-105 active:scale-95 ${
+                everPlayed ? "" : "ring-4 ring-white/30"
+              }`}
             >
               {paused ? (
                 <Play size={16} weight="fill" />
@@ -389,6 +493,19 @@ function Player({
               className="flex h-8 w-8 items-center justify-center rounded-full text-white/80 transition hover:bg-white/15 hover:text-white active:scale-95"
             >
               <SkipForward size={16} weight="fill" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowQueue((open) => !open)}
+              aria-expanded={showQueue}
+              aria-label={showQueue ? "Hide upcoming songs" : "Show upcoming songs"}
+              title="Up next"
+              className={`flex h-8 w-8 items-center justify-center rounded-full transition active:scale-95 ${
+                showQueue ? "bg-white text-black" : "text-white/60 hover:text-white"
+              }`}
+            >
+              <ListBullets size={15} weight="bold" />
             </button>
 
             <button

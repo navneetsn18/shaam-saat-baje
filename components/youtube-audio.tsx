@@ -29,6 +29,8 @@ type Props = {
   onPlaying: () => void;
   /** The browser refused audible autoplay, so the page fell back to muted. */
   onAutoplayBlocked: () => void;
+  /** The upload finished, which is the only reliable end-of-song signal. */
+  onEnded: () => void;
   onError: () => void;
 };
 
@@ -39,6 +41,11 @@ const QUALITY = "small";
 
 type YTPlayer = {
   loadVideoById: (opts: {
+    videoId: string;
+    startSeconds: number;
+    suggestedQuality?: string;
+  }) => void;
+  cueVideoById: (opts: {
     videoId: string;
     startSeconds: number;
     suggestedQuality?: string;
@@ -59,7 +66,7 @@ declare global {
   interface Window {
     YT?: {
       Player: new (el: HTMLElement, opts: Record<string, unknown>) => YTPlayer;
-      PlayerState: { PLAYING: number };
+      PlayerState: { PLAYING: number; ENDED: number };
     };
     onYouTubeIframeAPIReady?: () => void;
   }
@@ -96,6 +103,7 @@ export function YoutubeAudio({
   volume,
   onPlaying,
   onAutoplayBlocked,
+  onEnded,
   onError,
 }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -106,7 +114,7 @@ export function YoutubeAudio({
   // The player is built once and then fed. These refs let the long-lived
   // effects below read current props without tearing the iframe down, and they
   // are written after render rather than during it.
-  const handlers = useRef({ onPlaying, onError, onAutoplayBlocked });
+  const handlers = useRef({ onPlaying, onError, onAutoplayBlocked, onEnded });
   const pausedRef = useRef(paused);
   const mutedRef = useRef(muted);
   /** Set once the player has genuinely reached PLAYING at least once. */
@@ -116,7 +124,7 @@ export function YoutubeAudio({
   const expected = useRef(() => offset + (Date.now() - offsetAtMs) / 1000);
 
   useEffect(() => {
-    handlers.current = { onPlaying, onError, onAutoplayBlocked };
+    handlers.current = { onPlaying, onError, onAutoplayBlocked, onEnded };
     pausedRef.current = paused;
     mutedRef.current = muted;
     desiredIdRef.current = videoId;
@@ -134,7 +142,7 @@ export function YoutubeAudio({
         width: "100%",
         height: "100%",
         playerVars: {
-          autoplay: 1,
+          autoplay: 0,
           controls: 0,
           disablekb: 1,
           fs: 0,
@@ -171,11 +179,16 @@ export function YoutubeAudio({
              * different one played.
              */
             const wanted = desiredIdRef.current;
-            player.loadVideoById({
-              videoId: wanted,
-              startSeconds: expected.current(),
-              suggestedQuality: QUALITY,
-            });
+            /*
+             * The page arrives paused, so the video is cued rather than loaded:
+             * it is fetched and ready but silent until the listener presses
+             * play. Every browser allows audible playback that starts from a
+             * real gesture, which is why arriving paused is more reliable than
+             * any amount of coaxing the autoplay policy.
+             */
+            const start = { videoId: wanted, startSeconds: expected.current(), suggestedQuality: QUALITY };
+            if (pausedRef.current) player.cueVideoById(start);
+            else player.loadVideoById(start);
             player.setPlaybackQuality(QUALITY);
             loadedIdRef.current = wanted;
 
@@ -185,7 +198,7 @@ export function YoutubeAudio({
              * muted a page that the browser would have let through. Nudge it a
              * few times over five seconds and only concede if it never starts.
              */
-            if (!mutedRef.current) {
+            if (!mutedRef.current && !pausedRef.current) {
               const attempts = [1200, 2600, 4200, 6000];
               attempts.forEach((delay, i) => {
                 window.setTimeout(() => {
@@ -205,6 +218,7 @@ export function YoutubeAudio({
             }
           },
           onStateChange: (event: { data: number }) => {
+            if (event.data === window.YT?.PlayerState.ENDED) handlers.current.onEnded();
             if (event.data === window.YT?.PlayerState.PLAYING) {
               startedRef.current = true;
               // Re-assert here too: YouTube can upgrade quality once it has
@@ -235,11 +249,9 @@ export function YoutubeAudio({
   useEffect(() => {
     const player = playerRef.current;
     if (!player || !readyRef.current || loadedIdRef.current === videoId) return;
-    player.loadVideoById({
-      videoId,
-      startSeconds: expected.current(),
-      suggestedQuality: QUALITY,
-    });
+    const start = { videoId, startSeconds: expected.current(), suggestedQuality: QUALITY };
+    if (pausedRef.current) player.cueVideoById(start);
+    else player.loadVideoById(start);
     player.setPlaybackQuality(QUALITY);
     loadedIdRef.current = videoId;
   }, [videoId]);
