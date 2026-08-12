@@ -1,26 +1,200 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
+/*
+  The page is a television picture, so it is dark everywhere and never inverts.
+  Colours are declared once here and nowhere else.
+*/
+@theme {
+  --color-stage: #08070a;
+  --color-ink: #fbf7f0;
+  --color-ink-dim: #b9b1a6;
+  --color-signal: #ffcb2e;
+  --color-signal-ink: #241800;
+
+  --font-sans: var(--font-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-mono), ui-monospace, monospace;
+  --font-display: var(--font-display), var(--font-sans), sans-serif;
 }
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+html {
+  color-scheme: dark;
+  background-color: var(--color-stage);
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background-color: var(--color-stage);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior-y: none;
+}
+
+::selection {
+  background: var(--color-signal);
+  color: var(--color-signal-ink);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-signal);
+  outline-offset: 3px;
+}
+
+/*
+  CRT treatment. Scanlines and grain are painted on one fixed, non-scrolling,
+  pointer-transparent layer each: on a scrolling container they would force a
+  full repaint every frame.
+*/
+.crt-scanlines {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    rgb(0 0 0 / 0.13) 0px,
+    rgb(0 0 0 / 0.13) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+  mix-blend-mode: multiply;
+}
+
+.crt-grain {
+  /* Static noise, inlined so it costs no request. */
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.42'/%3E%3C/svg%3E");
+  mix-blend-mode: overlay;
+  opacity: 0.28;
+}
+
+/* Room light: the drawn set and the photographic still need one shared falloff. */
+.room-vignette {
+  background:
+    radial-gradient(125% 95% at 50% 45%, transparent 58%, rgb(4 3 6 / 0.42) 100%),
+    linear-gradient(to bottom, rgb(4 3 6 / 0.35) 0%, transparent 16%, transparent 62%, rgb(4 3 6 / 0.62) 100%);
+}
+
+.room-grain {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.4'/%3E%3C/svg%3E");
+  mix-blend-mode: overlay;
+  opacity: 0.16;
+}
+
+/* The screen's own glass: brighter in the middle, falling off at the corners. */
+.crt-vignette {
+  /* Dark enough for white type to hold at the edges, light enough that the
+     picture still reads as a picture. */
+  background:
+    radial-gradient(125% 95% at 50% 40%, transparent 52%, rgb(3 2 5 / 0.42) 100%),
+    linear-gradient(to bottom, rgb(3 2 5 / 0.5) 0%, transparent 18%, transparent 52%, rgb(3 2 5 / 0.82) 100%);
+}
+
+@keyframes lamp {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.3;
+  }
+}
+
+/* One frame of interference as the channel cuts to the next song. */
+@keyframes tune-in {
+  0% {
+    opacity: 0;
+    transform: scaleY(1.04);
+    filter: brightness(2.6) contrast(0.4) saturate(0);
+  }
+  35% {
+    opacity: 1;
+    filter: brightness(1.35) contrast(1.1) saturate(0.6);
+  }
+  100% {
+    opacity: 1;
+    transform: scaleY(1);
+    filter: none;
+  }
+}
+
+@keyframes fan-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes star-twinkle {
+  0%, 100% { opacity: 0.3; transform: scale(0.8); }
+  50% { opacity: 1; transform: scale(1.2); }
+}
+
+@keyframes tube-flicker {
+  0%, 100% { opacity: 1; filter: drop-shadow(0 0 15px rgba(200, 240, 255, 0.9)); }
+  92% { opacity: 1; }
+  93% { opacity: 0.85; }
+  94% { opacity: 1; }
+  97% { opacity: 0.92; }
+}
+
+@keyframes lamp-warmth {
+  0%, 100% { filter: drop-shadow(0 0 25px rgba(255, 180, 80, 0.6)); }
+  50% { filter: drop-shadow(0 0 35px rgba(255, 190, 90, 0.8)); }
+}
+
+.animate-fan {
+  animation: fan-spin 3s linear infinite;
+  transform-origin: center center;
+}
+
+.animate-star-fast {
+  animation: star-twinkle 2s ease-in-out infinite;
+}
+
+.animate-star-slow {
+  animation: star-twinkle 3.5s ease-in-out infinite 1s;
+}
+
+.animate-tube {
+  animation: tube-flicker 6s ease-in-out infinite;
+}
+
+.animate-lamp-warm {
+  animation: lamp-warmth 4s ease-in-out infinite;
+}
+
+.animate-lamp {
+  animation: lamp 2.4s ease-in-out infinite;
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.animate-rise {
+  animation: rise 300ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-tune-in {
+  animation: tune-in 900ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fan,
+  .animate-star-fast,
+  .animate-star-slow,
+  .animate-lamp,
+  .animate-tube,
+  .animate-lamp-warm {
+    animation: none !important;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+  }
 }

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- Static disc: what the tab shows before the canvas animation takes over,
+       and what non-JS contexts (bookmarks, previews) get. -->
+  <defs>
+    <linearGradient id="s" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ff78b4"/>
+      <stop offset="35%" stop-color="#78c8ff"/>
+      <stop offset="65%" stop-color="#8cffbe"/>
+      <stop offset="100%" stop-color="#ffe182"/>
+    </linearGradient>
+  </defs>
+  <circle cx="16" cy="16" r="15" fill="#15161a"/>
+  <circle cx="16" cy="16" r="13.5" fill="none" stroke="url(#s)" stroke-width="7" opacity="0.9"/>
+  <circle cx="16" cy="16" r="5.5" fill="#0d0e11"/>
+  <circle cx="16" cy="16" r="2.6" fill="#f4f1ea"/>
+</svg>
