@@ -10,7 +10,7 @@ import { FAQ } from "@/app/songs/page";
 export const revalidate = 3600;
 
 export const metadata: Metadata = {
-  title: `${SITE.name} - Bollywood hits of ${SITE.years}, playing now`,
+  title: SITE.tabTitle,
   description: `${TRACKS.length} Bollywood songs from ${SITE.years}, shuffled into a non-stop evening and played in a room that looks like the one you watched them in. No account, no queue.`,
 };
 

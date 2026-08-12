@@ -10,8 +10,8 @@ const mono = JetBrains_Mono({ variable: "--font-mono", subsets: ["latin"], displ
 export const metadata: Metadata = {
   metadataBase: new URL(SITE.url),
   title: {
-    default: `${SITE.name} - Bollywood ${SITE.years}, on shuffle`,
-    template: `%s | ${SITE.name}`,
+    default: SITE.tabTitle,
+    template: `%s | ${SITE.tabTitle}`,
   },
   description: SITE.description,
   applicationName: SITE.name,

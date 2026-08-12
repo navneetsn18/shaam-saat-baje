@@ -109,6 +109,8 @@ export function YoutubeAudio({
   const handlers = useRef({ onPlaying, onError, onAutoplayBlocked });
   const pausedRef = useRef(paused);
   const mutedRef = useRef(muted);
+  /** Set once the player has genuinely reached PLAYING at least once. */
+  const startedRef = useRef(false);
   /** The song the page is currently claiming to play, always current. */
   const desiredIdRef = useRef(videoId);
   const expected = useRef(() => offset + (Date.now() - offsetAtMs) / 1000);
@@ -177,24 +179,34 @@ export function YoutubeAudio({
             player.setPlaybackQuality(QUALITY);
             loadedIdRef.current = wanted;
 
-            // A refusal is silent: the player simply never reaches PLAYING. Give
-            // it a moment, then drop to muted, which is always permitted.
+            /*
+             * A refusal is silent: the player simply never reaches PLAYING.
+             * But neither does a slow load, so checking once and giving up
+             * muted a page that the browser would have let through. Nudge it a
+             * few times over five seconds and only concede if it never starts.
+             */
             if (!mutedRef.current) {
-              window.setTimeout(() => {
-                const p = playerRef.current;
-                if (!p) return;
-                const state = p.getPlayerState();
-                const started = state === 1 || state === 3; // playing or buffering
-                if (!started) {
+              const attempts = [1200, 2600, 4200, 6000];
+              attempts.forEach((delay, i) => {
+                window.setTimeout(() => {
+                  const p = playerRef.current;
+                  if (!p || startedRef.current || mutedRef.current) return;
+                  if (i < attempts.length - 1) {
+                    // Still early: ask again rather than assume refusal.
+                    p.unMute();
+                    p.playVideo();
+                    return;
+                  }
                   p.mute();
                   p.playVideo();
                   handlers.current.onAutoplayBlocked();
-                }
-              }, 1400);
+                }, delay);
+              });
             }
           },
           onStateChange: (event: { data: number }) => {
             if (event.data === window.YT?.PlayerState.PLAYING) {
+              startedRef.current = true;
               // Re-assert here too: YouTube can upgrade quality once it has
               // measured the connection.
               playerRef.current?.setPlaybackQuality(QUALITY);
